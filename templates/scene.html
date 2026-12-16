@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Geopolitical map sample (Johnny Harris-style) - scene template</title>
+<style>
+  html, body { margin: 0; background: #050b10; }
+  canvas { display: block; max-width: 100vw; max-height: 100vh; margin: 0 auto; }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<script>
+/*
+  Geopolitical map sample, 16 s, 30 fps. Pure Canvas2D, deterministic.
+    A 0.0-4.6   Paper globe turns, a vermilion pin drops, headline with brush underline.
+    B 4.6-11.0  Dive into an embossed relief map of a SCHEMATIC strait. Two lanes of ships. Calipers measure the gap.
+    C 11.0-16.0 Pull back to the region. One track branches into three routes. Source slip.
+  Geography:
+    - The globe uses a tiny, hand-simplified continent outline (coarse, for orientation only).
+    - The strait is invented. Replace FIELD + LANE with simplified Natural Earth data for a real place.
+*/
+const STORY = {
+  title: ['THE NARROW', 'GAP'],
+  kicker: 'Where one passage carries a region’s trade',
+  pin: { lon: 56.3, lat: 26.4 },          // globe pin position (degrees)
+  laneOut: 'OUTBOUND LANE', laneIn: 'INBOUND LANE',
+  gapLabel: 'NARROWEST POINT', gapValue: '≈ 40 km', gapNote: 'illustrative width',
+  closing: 'One gap. Three routes.',
+  routes: ['ROUTE A', 'ROUTE B', 'ROUTE C'],
+  source: 'Schematic geography drawn for this template • not to scale'
+};
+
+// ---------- setup ----------
+const Q = new URLSearchParams(location.search);
+const P = Q.get('aspect') === '9:16';
+const W = P ? 1080 : 1920, H = P ? 1920 : 1080, FPS = 30, DURATION = 16;
+const SAFE = P ? { l: 72, r: 1008, t: 140, b: 1700 } : { l: 96, r: 1824, t: 72, b: 988 };
+const cv = document.getElementById('stage'); cv.width = W; cv.height = H;
+const ctx = cv.getContext('2d');
+const C = { sea: '#0B2531', land: '#DBC39A', cream: '#F4EBD4', gold: '#FFDA36', cyan: '#71E9ED', red: '#FF4A32', ink: '#1C140C' };
+const COND = "'Oswald', 'Bebas Neue', 'Archivo Narrow', 'Liberation Sans Narrow', 'Arial Narrow', sans-serif";
+const SANS = "'Inter', 'Helvetica Neue', 'Liberation Sans', Arial, sans-serif";
+const SERIF = "'Libre Caslon Text', 'EB Garamond', Georgia, serif";
+
+function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function makeNoise(seed) {
+  const r = mulberry32(seed), perm = [...Array(256).keys()];
+  for (let i = 255; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [perm[i], perm[j]] = [perm[j], perm[i]]; }
+  const p = new Uint8Array(512); for (let i = 0; i < 512; i++) p[i] = perm[i & 255];
+  const g = new Float32Array(256); for (let i = 0; i < 256; i++) g[i] = r();
+  return (x, y) => { const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi, u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+    const a = g[p[(xi & 255) + p[yi & 255]]], b = g[p[((xi + 1) & 255) + p[yi & 255]]], c = g[p[(xi & 255) + p[(yi + 1) & 255]]], d = g[p[((xi + 1) & 255) + p[(yi + 1) & 255]]];
+    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v; };
+}
+const N1 = makeNoise(3), N2 = makeNoise(41), N3 = makeNoise(77);
+function fbm(n, x, y, o = 5) { let s = 0, a = 0.5, f = 1; for (let i = 0; i < o; i++) { s += a * n(x * f, y * f); f *= 2.03; a *= 0.5; } return s / (1 - Math.pow(0.5, o)); }
+const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x)), lerp = (a, b, k) => a + (b - a) * k, seg = (t, a, b) => clamp((t - a) / (b - a));
+const eio = k => k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2, eo = k => 1 - Math.pow(1 - k, 3);
+const back = k => 1 + 2.7 * Math.pow(k - 1, 3) + 1.7 * Math.pow(k - 1, 2);
+function mk(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+
+let TEXTS = [];
+function text(s, x, y, font, color, align = 'left', alpha = 1) {
+  if (alpha <= 0.01) return 0;
+  ctx.save(); ctx.globalAlpha *= alpha; ctx.font = font; ctx.fillStyle = color; ctx.textAlign = align; ctx.fillText(s, x, y);
+  const m = ctx.measureText(s), w = m.width, a = m.actualBoundingBoxAscent || 20, d = m.actualBoundingBoxDescent || 4, x0 = align === 'center' ? x - w / 2 : align === 'right' ? x - w : x;
+  if (ctx.globalAlpha > 0.45) { const T = ctx.getTransform(); const xs = [x0, x0 + w].map(v => T.a * v + T.e), ys = [y - a, y + d].map(v => T.d * v + T.f); TEXTS.push({ text: s, x: Math.min(...xs), y: Math.min(...ys), w: Math.abs(xs[1] - xs[0]), h: Math.abs(ys[1] - ys[0]) }); }
+  ctx.restore(); return w;
+}
+const measure = (s, f) => { ctx.save(); ctx.font = f; const w = ctx.measureText(s).width; ctx.restore(); return w; };
+
+// ---------- coarse hand-simplified continents (lon, lat). Orientation only. ----------
+const LAND = [
+  [[-17,21],[-16,12],[-10,6],[-4,5],[5,4],[9,4],[10,-1],[12,-6],[13,-12],[12,-17],[15,-27],[18,-34],[20,-35],[26,-34],[31,-29],[35,-24],[35,-18],[40,-15],[40,-10],[39,-5],[42,0],[46,2],[51,11],[44,11],[43,13],[38,18],[35,24],[33,28],[32,31],[25,32],[20,31],[15,32],[11,33],[10,37],[3,37],[-2,35],[-6,36],[-10,30],[-13,27]],
+  [[35,29],[39,22],[43,13],[45,13],[52,16],[57,19],[59,22],[56.3,26],[52,24],[50,26],[48,30],[51,28],[54,27],[57,25.5],[61,25],[67,24],[72,21],[73,16],[77,8],[80,13],[80,16],[86,20],[90,22],[92,21],[94,17],[98,16],[98,9],[101,3],[104,1],[103,6],[100,13],[105,9],[109,12],[108,20],[117,23],[121,28],[122,31],[121,37],[118,38],[122,40],[126,38],[129,35],[129,40],[132,43],[141,47],[141,53],[136,54],[141,59],[150,59],[156,58],[163,60],[170,60],[178,64],[180,66],[180,70],[160,70],[140,72],[130,71],[113,74],[100,78],[90,76],[80,73],[70,73],[66,69],[55,68],[44,68],[40,66],[33,69],[25,71],[15,69],[10,63],[5,62],[8,58],[12,56],[9,55],[8,54],[4,52],[2,51],[-2,48],[-4,48],[-1,46],[-2,43],[-9,43],[-9,37],[-6,36],[-2,37],[0,39],[3,42],[6,43],[9,44],[12,44],[16,41],[18,40],[16,38],[19,40],[22,37],[24,38],[23,40],[26,41],[29,41],[27,37],[30,36],[36,36],[35,33]],
+  [[-168,66],[-162,70],[-150,71],[-140,70],[-128,70],[-115,68],[-95,68],[-85,70],[-80,63],[-94,58],[-90,57],[-82,53],[-79,55],[-77,60],[-70,60],[-64,60],[-62,57],[-56,52],[-60,47],[-66,44],[-70,42],[-74,40],[-76,35],[-81,31],[-80,26],[-82,26],[-84,30],[-90,30],[-97,27],[-97,22],[-92,19],[-88,21],[-87,16],[-84,15],[-83,10],[-80,8],[-85,10],[-90,14],[-95,16],[-105,20],[-106,23],[-112,29],[-110,23],[-115,30],[-118,34],[-121,36],[-124,40],[-124,46],[-125,49],[-131,54],[-136,58],[-146,60],[-152,59],[-158,57],[-164,55],[-158,58],[-162,60],[-165,62]],
+  [[-80,8],[-77,8],[-72,12],[-64,10],[-60,8],[-52,5],[-50,0],[-44,-2],[-35,-5],[-35,-9],[-39,-14],[-41,-22],[-48,-26],[-53,-33],[-58,-37],[-62,-40],[-65,-45],[-68,-50],[-69,-55],[-73,-53],[-75,-47],[-73,-40],[-71,-30],[-70,-18],[-76,-14],[-81,-6],[-80,-2],[-79,2],[-78,6]],
+  [[114,-22],[114,-34],[118,-35],[124,-34],[131,-31],[138,-35],[141,-38],[147,-38],[150,-37],[153,-31],[153,-25],[146,-19],[143,-11],[141,-13],[136,-12],[131,-11],[126,-14],[122,-18]],
+  [[-50,60],[-43,60],[-38,65],[-22,70],[-20,77],[-30,83],[-50,82],[-65,79],[-72,77],[-56,72],[-52,66]],
+  [[-5,50],[1,51],[2,53],[-2,56],[-2,58],[-6,58],[-5,55],[-3,54],[-5,52]],
+  [[130,31],[135,34],[140,35],[142,40],[141,45],[140,42],[137,37],[132,35]],
+  [[44,-25],[47,-25],[50,-15],[49,-12],[44,-16]],
+  [[109,1],[117,7],[119,1],[116,-4],[110,-3]], [[95,5],[98,4],[106,-6],[104,-5]],
+  [[-180,-72],[-120,-74],[-60,-64],[-40,-78],[0,-70],[60,-67],[120,-66],[180,-72],[180,-90],[-180,-90]]
+];
+// densify edges so horizon clipping stays smooth
+const LAND_D = LAND.map(poly => { const o = []; for (let i = 0; i < poly.length; i++) { const a = poly[i], b = poly[(i + 1) % poly.length], n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 2)); for (let k = 0; k < n; k++) o.push([lerp(a[0], b[0], k / n), lerp(a[1], b[1], k / n)]); } return o; });
+const D2R = Math.PI / 180;
+function ortho(lon, lat, lon0, lat0) {
+  const l = lon * D2R, p = lat * D2R, l0 = lon0 * D2R, p0 = lat0 * D2R;
+  const x = Math.cos(p) * Math.sin(l - l0), y = Math.cos(p0) * Math.sin(p) - Math.sin(p0) * Math.cos(p) * Math.cos(l - l0);
+  const z = Math.sin(p0) * Math.sin(p) + Math.cos(p0) * Math.cos(p) * Math.cos(l - l0);
+  return [x, -y, z];
+}
+
+// ---------- schematic strait: field > 0 is land ----------
+function segDist(u, v, ax, ay, bx, by) { const dx = bx - ax, dy = by - ay, k = clamp(((u - ax) * dx + (v - ay) * dy) / (dx * dx + dy * dy)); return Math.hypot(u - ax - dx * k, v - ay - dy * k); }
+function PARTS(u, v) {
+  const wob = (fbm(N1, u * 7, v * 7, 5) - 0.5) * 0.07;
+  const north = (0.455 - v) + 0.025 * Math.sin(u * 11) + wob;
+  let south = (v - 0.66) + (0.5 - u) * 0.25 + wob;
+  south = Math.max(south, 0.036 - segDist(u, v, 0.68, 0.74, 0.552, 0.53) * 1.6 + wob * 0.5);
+  const isle = 0.012 - Math.hypot(u - 0.37, (v - 0.585) * 1.4) + wob * 0.3;
+  return [north, south, isle];
+}
+function FIELD(u, v) { const [n, s, i] = PARTS(u, v); return Math.max(n, s, i); }
+const LANE = [[0.18, 0.56], [0.33, 0.535], [0.46, 0.50], [0.545, 0.485], [0.62, 0.515], [0.69, 0.575], [0.80, 0.62], [0.92, 0.66]];
+let GAP = [[0.55, 0.51], [0.54, 0.46]];
+// Find the real narrowest crossing of the generated geometry so calipers and lanes never lie.
+function solveGap() {
+  let tip = null;
+  for (let u = 0.50; u <= 0.62; u += 0.002) for (let v = 0.46; v <= 0.60; v += 0.001) {
+    if (PARTS(u, v)[1] > 0) { if (!tip || v < tip[1]) tip = [u, v]; break; }
+  }
+  let north = [tip[0], tip[1]];
+  for (let v = tip[1] - 0.004; v > 0.3; v -= 0.0005) if (PARTS(tip[0], v)[0] > 0) { north = [tip[0], v]; break; }
+  GAP = [tip, north];
+  LANE[3] = [tip[0], (tip[1] + north[1]) / 2];
+  // QA: warn if any lane sample touches land
+  for (let i = 0; i <= 400; i++) for (const off of [0.0055, -0.0055]) { const p = catmull(LANE, i / 400); if (FIELD(p[0], p[1] + off) > 0) { console.warn('lane crosses land near', p.map(x => x.toFixed(3))); return; } }
+}
+const ROUTES = [[[0.80, 0.62], [0.95, 0.58], [1.12, 0.52]], [[0.80, 0.62], [0.93, 0.76], [1.05, 0.98]], [[0.80, 0.62], [0.78, 0.84], [0.70, 1.10]]];
+function catmull(pts, k) {
+  const n = pts.length - 1, f = clamp(k) * n, i = Math.min(n - 1, Math.floor(f)), t = f - i;
+  const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(n, i + 2)];
+  const c = (a, b, c2, d) => 0.5 * ((2 * b) + (-a + c2) * t + (2 * a - 5 * b + 4 * c2 - d) * t * t + (-a + 3 * b - 3 * c2 + d) * t * t * t);
+  return [c(p0[0], p1[0], p2[0], p3[0]), c(p0[1], p1[1], p2[1], p3[1])];
+}
+
+// ---------- baked assets ----------
+const TX = 2200; let MAP = null, COAST = [], GLOBE_PAPER = null, GRAIN = [], CRUMPLE = null;
+function bakeMap() {
+  const S = 760, f = new Float32Array(S * S), h = new Float32Array(S * S);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const u = x / S, v = y / S, a = FIELD(u, v); f[y * S + x] = a;
+    const ridge = 1 - Math.abs(fbm(N2, u * 9, v * 9, 5) * 2 - 1);
+    h[y * S + x] = a > 0 ? Math.min(a, 0.08) * 3 + Math.pow(ridge, 2.4) * 0.5 * clamp(a / 0.08) : a;
+  }
+  const c = mk(S, S), g = c.getContext('2d'), id = g.createImageData(S, S), d = id.data;
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const i = y * S + x, a = f[i];
+    const ex = h[y * S + Math.min(S - 1, x + 1)] - h[y * S + Math.max(0, x - 1)], ey = h[Math.min(S - 1, y + 1) * S + x] - h[Math.max(0, y - 1) * S + x];
+    const nx = -ex * 40, ny = -ey * 40, nl = Math.hypot(nx, ny, 1), lam = clamp((nx * -0.6 + ny * -0.55 + 0.58) / nl);
+    let R, G, B;
+    if (a > 0) {
+      const e = clamp(h[i] / 0.6); R = lerp(219, 236, e); G = lerp(195, 214, e); B = lerp(154, 178, e);
+      const s = 0.5 + lam * 0.72; R *= s; G *= s; B *= s;
+      if (a < 0.006) { R *= 0.82; G *= 0.8; B *= 0.78; }
+    } else {
+      const dep = clamp(-a / 0.12), band = Math.floor(dep * 5) / 5;
+      R = lerp(39, 11, band); G = lerp(90, 37, band); B = lerp(105, 49, band);
+      if (-a < 0.008) { R = 110; G = 170; B = 172; }
+    }
+    d[i * 4] = R; d[i * 4 + 1] = G; d[i * 4 + 2] = B; d[i * 4 + 3] = 255;
+  }
+  g.putImageData(id, 0, 0);
+  const out = mk(TX, TX), o = out.getContext('2d'); o.imageSmoothingQuality = 'high'; o.drawImage(c, 0, 0, TX, TX);
+  // paper fibre + speckle on the whole sheet
+  const r = mulberry32(8);
+  for (let i = 0; i < 26000; i++) { o.fillStyle = `rgba(${r() < 0.5 ? '40,25,10' : '255,245,220'},${0.04 + r() * 0.08})`; o.fillRect(r() * TX, r() * TX, 1 + r() * 2.5, 1 + r() * 2.5); }
+  MAP = out;
+  // vector coastline segments (normalized) via marching squares
+  for (let y = 0; y < S - 1; y++) for (let x = 0; x < S - 1; x++) {
+    const a = f[y * S + x], b = f[y * S + x + 1], cc = f[(y + 1) * S + x + 1], dd = f[(y + 1) * S + x];
+    const e = [];
+    if ((a > 0) !== (b > 0)) e.push([x + a / (a - b), y]);
+    if ((b > 0) !== (cc > 0)) e.push([x + 1, y + b / (b - cc)]);
+    if ((cc > 0) !== (dd > 0)) e.push([x + dd / (dd - cc), y + 1]);
+    if ((dd > 0) !== (a > 0)) e.push([x, y + a / (a - dd)]);
+    for (let k = 0; k + 1 < e.length; k += 2) COAST.push(e[k][0] / S, e[k][1] / S, e[k + 1][0] / S, e[k + 1][1] / S);
+  }
+}
+function bakeMisc() {
+  GLOBE_PAPER = mk(512, 512); { const g = GLOBE_PAPER.getContext('2d'), id = g.createImageData(512, 512), r = mulberry32(12);
+    for (let y = 0; y < 512; y++) for (let x = 0; x < 512; x++) { const i = (y * 512 + x) * 4, v = 200 + (fbm(N3, x / 40, y / 40, 4) - 0.5) * 70 + (r() - 0.5) * 30; id.data[i] = v; id.data[i + 1] = v * 0.95; id.data[i + 2] = v * 0.86; id.data[i + 3] = 255; }
+    g.putImageData(id, 0, 0); }
+  for (let k = 0; k < 6; k++) { const c = mk(400, 400), g = c.getContext('2d'), id = g.createImageData(400, 400), r = mulberry32(500 + k);
+    for (let i = 0; i < id.data.length; i += 4) { const v = r() * 255; id.data[i] = id.data[i + 1] = id.data[i + 2] = v; id.data[i + 3] = 26; } g.putImageData(id, 0, 0); GRAIN.push(c); }
+  // crumpled paper light: low-frequency normal shading, used as overlay
+  CRUMPLE = mk(480, 480 * H / W | 0); { const g = CRUMPLE.getContext('2d'), w = CRUMPLE.width, hh = CRUMPLE.height, id = g.createImageData(w, hh);
+    const ht = (x, y) => Math.abs(fbm(N3, x / 70, y / 70, 4) - 0.5);
+    for (let y = 0; y < hh; y++) for (let x = 0; x < w; x++) { const dx = ht(x + 1, y) - ht(x - 1, y), dy = ht(x, y + 1) - ht(x, y - 1), l = clamp(0.5 + (-dx * 0.7 - dy * 0.7) * 9); const v = l * 255, i = (y * w + x) * 4; id.data[i] = id.data[i + 1] = id.data[i + 2] = v; id.data[i + 3] = 255; }
+    g.putImageData(id, 0, 0); }
+}
+
+// ---------- reusable graphics ----------
+function slip(lines, x, y, k, opt = {}) {
+  // cream paper slip with a strip of tape, slight rotation; lines: [{s, font, color}]
+  if (k <= 0) return;
+  const pad = 22, ws = lines.map(l => measure(l.s, l.font)), w = Math.max(...ws) + pad * 2;
+  const lh = lines.map(l => parseInt(l.font.match(/(\d+)px/)[1]) * 1.18), h = lh.reduce((a, b) => a + b, 0) + pad * 1.3;
+  const rot = (opt.rot ?? -0.02), ax = opt.align === 'right' ? x - w : opt.align === 'center' ? x - w / 2 : x;
+  ctx.save(); ctx.translate(ax + w / 2, y + h / 2); ctx.rotate(rot); ctx.scale(lerp(0.85, 1, back(k)), lerp(0.85, 1, back(k))); ctx.globalAlpha = clamp(k * 3);
+  ctx.shadowColor = 'rgba(0,0,0,0.45)'; ctx.shadowBlur = 18; ctx.shadowOffsetY = 8;
+  ctx.fillStyle = opt.bg || C.cream; ctx.beginPath();
+  const r = mulberry32(Math.floor(x + y));
+  ctx.moveTo(-w / 2, -h / 2); for (let i = 1; i <= 8; i++) ctx.lineTo(-w / 2 + w * i / 8, -h / 2 + (r() - 0.5) * 3);
+  for (let i = 1; i <= 4; i++) ctx.lineTo(w / 2 + (r() - 0.5) * 3, -h / 2 + h * i / 4);
+  for (let i = 1; i <= 8; i++) ctx.lineTo(w / 2 - w * i / 8, h / 2 + (r() - 0.5) * 3);
+  ctx.closePath(); ctx.fill(); ctx.shadowColor = 'transparent';
+  ctx.fillStyle = 'rgba(255,250,225,0.55)'; ctx.save(); ctx.rotate(0.06); ctx.fillRect(-48, -h / 2 - 14, 96, 26); ctx.restore();
+  let yy = -h / 2 + pad * 0.65;
+  lines.forEach((l, i) => { yy += lh[i]; text(l.s, -w / 2 + pad, yy - lh[i] * 0.2, l.font, l.color || C.ink, 'left'); });
+  ctx.restore();
+}
+function brush(x, y, w, k, color, thick = 16) {
+  if (k <= 0) return;
+  const r = mulberry32(Math.floor(x * 7 + y)); ctx.save(); ctx.fillStyle = color;
+  const ww = w * eo(k); ctx.beginPath(); ctx.moveTo(x, y);
+  for (let i = 0; i <= 20; i++) ctx.lineTo(x + ww * i / 20, y - thick / 2 + (r() - 0.5) * 4 - Math.sin(i / 20 * Math.PI) * 3);
+  for (let i = 20; i >= 0; i--) ctx.lineTo(x + ww * i / 20, y + thick / 2 + (r() - 0.5) * 5);
+  ctx.closePath(); ctx.fill(); ctx.restore();
+}
+function pin(x, y, k, s = 1) {
+  if (k <= 0) return;
+  const drop = (1 - eo(k)) * -160;
+  ctx.save(); ctx.globalAlpha = clamp(k * 4) * 0.45; ctx.fillStyle = '#000'; ctx.beginPath(); ctx.ellipse(x + 6, y + 3, 16 * s * k, 6 * s * k, 0, 0, 7); ctx.fill(); ctx.restore();
+  ctx.save(); ctx.translate(x, y + drop); ctx.scale(s, s); ctx.globalAlpha = clamp(k * 4);
+  ctx.fillStyle = C.red; ctx.strokeStyle = '#3a0d06'; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.bezierCurveTo(-8, -18, -26, -34, -26, -56); ctx.arc(0, -56, 26, Math.PI, 0); ctx.bezierCurveTo(26, -34, 8, -18, 0, 0); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = C.cream; ctx.beginPath(); ctx.arc(0, -57, 9, 0, 7); ctx.fill(); ctx.restore();
+}
+function ship(x, y, ang, color, s) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(ang); ctx.scale(s, s);
+  ctx.fillStyle = 'rgba(244,235,212,0.25)'; ctx.beginPath(); ctx.moveTo(-14, -3); ctx.lineTo(-70, -10); ctx.lineTo(-70, 10); ctx.lineTo(-14, 3); ctx.fill();
+  ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.beginPath(); ctx.ellipse(2, 3, 20, 6, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = color; ctx.strokeStyle = '#0b1a20'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(22, 0); ctx.lineTo(12, -6); ctx.lineTo(-18, -6); ctx.lineTo(-18, 6); ctx.lineTo(12, 6); ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#F4EBD4'; ctx.fillRect(-16, -3.5, 7, 7); ctx.restore();
+}
+function grain(t, a = 0.6) { ctx.save(); ctx.globalAlpha = a; ctx.globalCompositeOperation = 'overlay'; ctx.fillStyle = ctx.createPattern(GRAIN[Math.floor(t * FPS) % GRAIN.length], 'repeat'); ctx.fillRect(0, 0, W, H); ctx.restore(); }
+function vignette(s) { const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.3, W / 2, H / 2, Math.max(W, H) * 0.72); g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, `rgba(0,0,0,${s})`); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); }
+
+// ---------- shot A: globe ----------
+function drawGlobe(t, cx, cy, R, lon0, lat0) {
+  // drop shadow + ocean
+  ctx.save(); ctx.shadowColor = 'rgba(0,0,0,0.7)'; ctx.shadowBlur = 80; ctx.shadowOffsetY = 30;
+  const og = ctx.createRadialGradient(cx - R * 0.35, cy - R * 0.4, R * 0.1, cx, cy, R);
+  og.addColorStop(0, '#1f4f60'); og.addColorStop(0.7, C.sea); og.addColorStop(1, '#03121a');
+  ctx.fillStyle = og; ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.fill(); ctx.restore();
+  ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.clip();
+  // graticule
+  ctx.strokeStyle = 'rgba(244,235,212,0.12)'; ctx.lineWidth = 1.2;
+  for (let lon = -180; lon < 180; lon += 15) { ctx.beginPath(); let on = false; for (let lat = -90; lat <= 90; lat += 3) { const [x, y, z] = ortho(lon, lat, lon0, lat0); if (z > 0) { on ? ctx.lineTo(cx + x * R, cy + y * R) : ctx.moveTo(cx + x * R, cy + y * R); on = true; } else on = false; } ctx.stroke(); }
+  for (let lat = -75; lat <= 75; lat += 15) { ctx.beginPath(); let on = false; for (let lon = -180; lon <= 180; lon += 3) { const [x, y, z] = ortho(lon, lat, lon0, lat0); if (z > 0) { on ? ctx.lineTo(cx + x * R, cy + y * R) : ctx.moveTo(cx + x * R, cy + y * R); on = true; } else on = false; } ctx.stroke(); }
+  // land, embossed: shadow pass, fill pass, paper multiply, rim highlight
+  const path = new Path2D();
+  for (const poly of LAND_D) {
+    let any = false; const pts = poly.map(([lo, la]) => { let [x, y, z] = ortho(lo, la, lon0, lat0); if (z > 0) any = true; else { const l = Math.hypot(x, y) || 1; x /= l; y /= l; } return [cx + x * R, cy + y * R]; });
+    if (!any) continue; pts.forEach((p, i) => i ? path.lineTo(p[0], p[1]) : path.moveTo(p[0], p[1])); path.closePath();
+  }
+  ctx.save(); ctx.translate(4, 6); ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.fill(path); ctx.restore();
+  ctx.fillStyle = C.land; ctx.fill(path);
+  ctx.save(); ctx.clip(path); ctx.globalCompositeOperation = 'multiply'; ctx.fillStyle = ctx.createPattern(GLOBE_PAPER, 'repeat'); ctx.fillRect(cx - R, cy - R, R * 2, R * 2); ctx.restore();
+  ctx.strokeStyle = 'rgba(70,45,20,0.85)'; ctx.lineWidth = 2; ctx.stroke(path);
+  // sphere shading
+  const sh = ctx.createRadialGradient(cx - R * 0.4, cy - R * 0.45, R * 0.05, cx, cy, R * 1.02);
+  sh.addColorStop(0, 'rgba(255,250,230,0.22)'); sh.addColorStop(0.55, 'rgba(0,0,0,0)'); sh.addColorStop(1, 'rgba(0,0,0,0.6)');
+  ctx.fillStyle = sh; ctx.fillRect(cx - R, cy - R, R * 2, R * 2); ctx.restore();
+  ctx.strokeStyle = 'rgba(113,233,237,0.35)'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(cx, cy, R + 1.5, 0, 7); ctx.stroke();
+}
+function shotGlobe(t) {
+  const bg = ctx.createRadialGradient(W * 0.6, H * 0.45, 0, W * 0.6, H * 0.45, Math.max(W, H)); bg.addColorStop(0, '#13232c'); bg.addColorStop(1, '#03080b');
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+  const k = eio(seg(t, 0, 4.0));
+  const lon0 = lerp(10, STORY.pin.lon, k), lat0 = lerp(12, STORY.pin.lat * 0.8, k);
+  const dive = Math.pow(seg(t, 3.7, 4.6), 2.2);
+  let cx = P ? W / 2 : W * 0.69, cy = P ? H * 0.58 : H * 0.53, R = P ? 430 : 390;
+  R *= lerp(1, 7, dive);
+  // during the dive move the pin toward the frame centre
+  const [px0, py0] = ortho(STORY.pin.lon, STORY.pin.lat, lon0, lat0);
+  cx = lerp(cx, W / 2 - px0 * R, dive); cy = lerp(cy, H / 2 - py0 * R, dive);
+  drawGlobe(t, cx, cy, R, lon0, lat0);
+  const [px, py, pz] = ortho(STORY.pin.lon, STORY.pin.lat, lon0, lat0);
+  if (pz > 0) pin(cx + px * R, cy + py * R, seg(t, 2.0, 2.6), lerp(1.1, 0.6, dive));
+  // headline column
+  const tk = 1 - dive * 1.6;
+  if (tk > 0) {
+    ctx.save(); ctx.globalAlpha = clamp(tk);
+    const fs = P ? 150 : 136, x = P ? SAFE.l + 10 : SAFE.l + 30, y = P ? SAFE.t + 190 : H * 0.42;
+    text(STORY.title[0], x, y, `700 ${fs}px ${COND}`, C.cream, 'left', seg(t, 0.3, 0.8));
+    const w2 = measure(STORY.title[1], `700 ${fs}px ${COND}`), bk = seg(t, 1.0, 1.5);
+    brush(x - 14, y + fs * 0.98 - fs * 0.36, w2 + 34, bk, C.gold, fs * 0.86);
+    text(STORY.title[1], x, y + fs * 0.98, `700 ${fs}px ${COND}`, bk > 0.6 ? C.ink : C.cream, 'left', seg(t, 0.55, 1.05));
+    slip([{ s: STORY.kicker, font: `500 ${P ? 34 : 32}px ${SERIF}`, color: C.ink }], x, y + fs * 1.35, seg(t, 1.4, 1.9), { rot: -0.025 });
+    ctx.restore();
+  }
+}
+
+// ---------- shots B & C: relief map ----------
+function cameraMap(t) {
+  // returns {cx, cy, z, rot} in texture-normalized coords
+  const keys = [
+    [4.6, 0.535, 0.50, 1.05, 0.10], [6.0, 0.535, 0.49, 2.0, 0.06], [10.8, 0.54, 0.478, P ? 3.4 : 3.1, -0.02],
+    [11.6, 0.56, 0.50, P ? 3.0 : 2.8, -0.02], [15.0, P ? 0.64 : 0.58, P ? 0.62 : 0.60, P ? 1.3 : 1.2, 0.0], [16, P ? 0.645 : 0.585, P ? 0.625 : 0.605, P ? 1.27 : 1.17, 0.0]];
+  let i = 0; while (i < keys.length - 2 && t > keys[i + 1][0]) i++;
+  const a = keys[i], b = keys[i + 1], k = eio(seg(t, a[0], b[0]));
+  const z = Math.exp(lerp(Math.log(a[3]), Math.log(b[3]), k)), s = Math.max(W, H) / TX * 1.02 * z;
+  const hw = W / 2 / s / TX + 0.02, hh = H / 2 / s / TX + 0.02;   // keep the view inside the printed sheet
+  return { cx: clamp(lerp(a[1], b[1], k), hw, 1 - hw), cy: clamp(lerp(a[2], b[2], k), hh, 1 - hh), z, rot: lerp(a[4], b[4], k) };
+}
+function shotMap(t) {
+  const cam = cameraMap(t), base = Math.max(W, H) / TX * 1.02, s = base * cam.z;
+  ctx.fillStyle = C.sea; ctx.fillRect(0, 0, W, H);
+  ctx.save(); ctx.translate(W / 2, H / 2); ctx.rotate(cam.rot); ctx.scale(s, s); ctx.translate(-cam.cx * TX, -cam.cy * TX);
+  ctx.drawImage(MAP, 0, 0);
+  // vector coast ink, crisp at any zoom
+  ctx.strokeStyle = 'rgba(60,38,18,0.9)'; ctx.lineWidth = 2.2 / s; ctx.beginPath();
+  for (let i = 0; i < COAST.length; i += 4) { ctx.moveTo(COAST[i] * TX, COAST[i + 1] * TX); ctx.lineTo(COAST[i + 2] * TX, COAST[i + 3] * TX); } ctx.stroke();
+  // graticule that thins as we approach
+  ctx.strokeStyle = `rgba(244,235,212,${0.10 / Math.sqrt(cam.z)})`; ctx.lineWidth = 1.2 / s;
+  for (let g = 0; g <= 1.0001; g += 0.1) { ctx.beginPath(); ctx.moveTo(g * TX, 0); ctx.lineTo(g * TX, TX); ctx.moveTo(0, g * TX); ctx.lineTo(TX, g * TX); ctx.stroke(); }
+  const T = ctx.getTransform(); ctx.restore();
+  const toS = (u, v) => [T.a * u * TX + T.c * v * TX + T.e, T.b * u * TX + T.d * v * TX + T.f];
+  const sc = Math.hypot(T.a, T.b) * TX;  // screen px per normalized unit
+  // lanes: dashed separation + two ribbons
+  const laneK = seg(t, 5.6, 7.0);
+  const lanePt = (k, off) => { const p = catmull(LANE, k), q = catmull(LANE, Math.min(1, k + 0.002)), dx = q[0] - p[0], dy = q[1] - p[1], l = Math.hypot(dx, dy) || 1; return [p[0] - dy / l * off, p[1] + dx / l * off, Math.atan2(dy, dx)]; };
+  if (laneK > 0) {
+    for (const [off, col] of [[0.0055, C.gold], [-0.0055, C.cyan]]) {
+      ctx.save(); ctx.strokeStyle = col; ctx.globalAlpha = 0.55; ctx.lineWidth = Math.max(3, sc * 0.004); ctx.lineCap = 'round'; ctx.beginPath();
+      for (let i = 0; i <= 160 * laneK; i++) { const [u, v] = lanePt(i / 160, off), [x, y] = toS(u, v); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+      ctx.stroke(); ctx.restore();
+    }
+    ctx.save(); ctx.strokeStyle = 'rgba(244,235,212,0.7)'; ctx.setLineDash([14, 12]); ctx.lineWidth = 2.5; ctx.beginPath();
+    for (let i = 0; i <= 160 * laneK; i++) { const [u, v] = lanePt(i / 160, 0), [x, y] = toS(u, v); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); } ctx.stroke(); ctx.restore();
+  }
+  // ships, deterministic positions along the lanes (slow down during measurement)
+  const shipK = seg(t, 6.2, 7.0);
+  if (shipK > 0) {
+    const slow = t < 8.6 ? t : 8.6 + (t - 8.6) * 0.35, ss = clamp(sc / 900, 0.55, 1.6);
+    for (let i = 0; i < 16; i++) {
+      const ko = ((i / 16 + slow * 0.012) % 1), [u1, v1, a1] = lanePt(ko, 0.0055), [x1, y1] = toS(u1, v1);
+      const ki = 1 - ((i / 16 + 0.03 + slow * 0.011) % 1), [u2, v2, a2] = lanePt(ki, -0.0055), [x2, y2] = toS(u2, v2);
+      ctx.save(); ctx.globalAlpha = shipK; ship(x1, y1, a1 + cam.rot, C.gold, ss); ship(x2, y2, a2 + Math.PI + cam.rot, C.cyan, ss); ctx.restore();
+    }
+  }
+  // lane slips
+  if (t < 11.4) {
+    const [lx1, ly1] = toS(0.60, 0.53), [lx2, ly2] = toS(0.47, 0.46);
+    slip([{ s: STORY.laneOut, font: `700 ${P ? 34 : 30}px ${COND}`, color: '#8a5a00' }], clamp(lx1 + 30, SAFE.l, SAFE.r - 320), clamp(ly1 + 40, SAFE.t + 80, SAFE.b - 200), seg(t, 6.8, 7.3) * (1 - seg(t, 10.8, 11.3)), { rot: 0.03 });
+    slip([{ s: STORY.laneIn, font: `700 ${P ? 34 : 30}px ${COND}`, color: '#0c6b70' }], clamp(lx2 - 260, SAFE.l, SAFE.r - 260), clamp(ly2 - 150, SAFE.t + 80, SAFE.b - 200), seg(t, 7.1, 7.6) * (1 - seg(t, 10.8, 11.3)), { rot: -0.03 });
+  }
+  // calipers across the gap
+  const ck = seg(t, 8.4, 9.4) * (1 - seg(t, 11.0, 11.6));
+  if (ck > 0) {
+    const [ax, ay] = toS(...GAP[0]), [bx, by] = toS(...GAP[1]), mx = (ax + bx) / 2, my = (ay + by) / 2;
+    const open = lerp(1.9, 1.0, eo(ck)), ux = (bx - ax) / 2 * open, uy = (by - ay) / 2 * open;
+    const A = [mx - ux, my - uy], B = [mx + ux, my + uy], nx = -(B[1] - A[1]), ny = B[0] - A[0], nl = Math.hypot(nx, ny), off = 70;
+    ctx.save(); ctx.globalAlpha = clamp(ck * 3); ctx.strokeStyle = C.cream; ctx.lineWidth = 4; ctx.lineCap = 'round';
+    const hx = mx + nx / nl * off * 1.6, hy = my + ny / nl * off * 1.6;
+    ctx.beginPath(); ctx.moveTo(A[0], A[1]); ctx.lineTo(hx, hy); ctx.lineTo(B[0], B[1]); ctx.stroke();
+    ctx.fillStyle = C.cream; ctx.beginPath(); ctx.arc(hx, hy, 9, 0, 7); ctx.fill();
+    ctx.strokeStyle = C.red; ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(A[0], A[1]); ctx.lineTo(B[0], B[1]); ctx.stroke();
+    for (const p of [A, B]) { ctx.beginPath(); ctx.arc(p[0], p[1], 8, 0, 7); ctx.fillStyle = C.red; ctx.fill(); }
+    // pulsing ring at the gap
+    const pr = ((t * 0.9) % 1); ctx.strokeStyle = `rgba(255,74,50,${(1 - pr) * 0.8})`; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(mx, my, 30 + pr * 120, 0, 7); ctx.stroke();
+    ctx.restore();
+    const sx = P ? clamp(mx - 220, SAFE.l, SAFE.r - 440) : clamp(hx + 40, SAFE.l, SAFE.r - 420), sy = P ? clamp(my + 220, SAFE.t, SAFE.b - 260) : clamp(hy - 100, SAFE.t + 20, SAFE.b - 260);
+    slip([{ s: STORY.gapLabel, font: `700 ${P ? 36 : 32}px ${COND}`, color: C.ink }, { s: STORY.gapValue, font: `700 ${P ? 96 : 88}px ${COND}`, color: '#B5260F' }, { s: STORY.gapNote, font: `italic 400 ${P ? 28 : 26}px ${SERIF}`, color: '#5b4a35' }], sx, sy, seg(t, 9.0, 9.6) * (1 - seg(t, 11.0, 11.5)), { rot: -0.03 });
+  }
+  // routes branch out (shot C)
+  const rk = seg(t, 11.8, 14.2);
+  if (rk > 0) {
+    ROUTES.forEach((rt, j) => {
+      const kk = eo(seg(rk, j * 0.12, 0.7 + j * 0.12)); if (kk <= 0) return;
+      ctx.save(); ctx.strokeStyle = C.gold; ctx.lineWidth = 7; ctx.lineCap = 'round'; ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 10; ctx.beginPath();
+      let last, prev; for (let i = 0; i <= 80 * kk; i++) { const [u, v] = catmull(rt, i / 80), p = toS(u, v); prev = last; last = p; i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]); } ctx.stroke();
+      if (prev) { const a = Math.atan2(last[1] - prev[1], last[0] - prev[0]); ctx.fillStyle = C.gold; ctx.translate(last[0], last[1]); ctx.rotate(a); ctx.beginPath(); ctx.moveTo(18, 0); ctx.lineTo(-12, -14); ctx.lineTo(-12, 14); ctx.fill(); }
+      ctx.restore();
+      const end = toS(...catmull(rt, Math.min(kk, P ? 0.5 : 0.8))), offs = [[24, -80], [24, 16], [-190, 16]][j];
+      const lx = clamp(end[0] + offs[0], SAFE.l, SAFE.r - 200), ly = clamp(end[1] + offs[1], SAFE.t + 300, SAFE.b - 160);
+      slip([{ s: STORY.routes[j], font: `700 ${P ? 34 : 30}px ${COND}`, color: C.ink }], lx, ly, seg(t, 12.6 + j * 0.3, 13.1 + j * 0.3), { rot: (j - 1) * 0.03 });
+    });
+  }
+  // pin persists at the gap after the dive
+  const [gx, gy] = toS(0.54, 0.476);
+  if (t > 11) pin(gx, gy, 1, 0.8);
+  if (t > 11.2) {
+    const x = P ? SAFE.l : SAFE.l + 10, y = P ? SAFE.t + 120 : SAFE.t + 110;
+    const hf = `700 ${P ? 84 : 96}px ${COND}`, hw = measure(STORY.closing, hf), hk = eo(seg(t, 11.3, 11.8));
+    ctx.save(); ctx.fillStyle = 'rgba(8,14,18,0.88)'; ctx.fillRect(x - 24, y - (P ? 92 : 104), (hw + 48) * hk, P ? 124 : 138); ctx.restore();
+    text(STORY.closing, x, y, hf, C.cream, 'left', seg(t, 11.5, 12.0));
+    brush(x, y + 18, hw, seg(t, 12.0, 12.6), C.red, 9);
+    slip([{ s: STORY.source, font: `italic 400 ${P ? 26 : 24}px ${SERIF}`, color: '#4a3a28' }], P ? SAFE.l : SAFE.r, P ? SAFE.b - 70 : SAFE.b - 54, seg(t, 13.6, 14.2), { align: P ? 'left' : 'right', rot: 0.01 });
+  }
+}
+
+function renderAt(t) {
+  t = clamp(t, 0, DURATION - 1e-6); TEXTS = [];
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  if (t < 4.6) shotGlobe(t);
+  else { shotMap(t); const x = 1 - seg(t, 4.6, 5.3); if (x > 0) { ctx.save(); ctx.globalAlpha = x; ctx.fillStyle = '#F4EBD4'; ctx.fillRect(0, 0, W, H); ctx.restore(); } }
+  ctx.save(); ctx.globalCompositeOperation = 'soft-light'; ctx.globalAlpha = 0.55; ctx.drawImage(CRUMPLE, 0, 0, W, H); ctx.restore();
+  vignette(0.55); grain(t, 0.6);
+  const f = Math.min(seg(t, 0, 0.3), 1 - seg(t, DURATION - 0.35, DURATION));
+  if (f < 1) { ctx.fillStyle = `rgba(0,0,0,${1 - f})`; ctx.fillRect(0, 0, W, H); }
+}
+
+const ready = (async () => { solveGap(); bakeMap(); bakeMisc(); if (document.fonts) await Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 1500))]); })();
+window.__scene = {
+  duration: DURATION, fps: FPS, width: W, height: H, ready,
+  renderAt: t => renderAt(t), texts: t => { renderAt(t); return TEXTS.slice(); },
+  events: [
+    { t: 0.3, sfx: 'paper_turn', gain: 0.5 }, { t: 1.0, sfx: 'marker', gain: 0.8 }, { t: 2.0, sfx: 'pin_drop', gain: 0.8 },
+    { t: 3.7, sfx: 'whoosh_dive', gain: 0.9 }, { t: 4.6, sfx: 'paper_hit', gain: 0.6 }, { t: 5.8, sfx: 'radar_ping', gain: 0.5 },
+    { t: 8.4, sfx: 'caliper_click', gain: 0.8 }, { t: 9.0, sfx: 'paper_slip', gain: 0.6 }, { t: 11.4, sfx: 'low_impact', gain: 0.7 },
+    { t: 12.0, sfx: 'marker', gain: 0.7 }
+  ]
+};
+if (!Q.has('capture')) ready.then(() => { const t0 = performance.now(); const loop = now => { renderAt(((now - t0) / 1000) % DURATION); requestAnimationFrame(loop); }; requestAnimationFrame(loop); });
+</script>
+</body>
+</html>
